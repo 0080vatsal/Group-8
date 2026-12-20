@@ -1,0 +1,7 @@
+Bank,DCB bank,Dhanlaxmi Bank Limited,Federal Bank,Karnataka Bank,Punjab National Bank,Punjab and Sindh Bank
+DCB bank,1.0,0.29,0.721,0.048,0.513,0.464
+Dhanlaxmi Bank Limited,0.29,1.0,0.403,-0.118,0.908,0.931
+Federal Bank,0.721,0.403,1.0,0.316,0.426,0.511
+Karnataka Bank,0.048,-0.118,0.316,1.0,0.03,-0.019
+Punjab National Bank,0.513,0.908,0.426,0.03,1.0,0.897
+Punjab and Sindh Bank,0.464,0.931,0.511,-0.019,0.897,1.0
