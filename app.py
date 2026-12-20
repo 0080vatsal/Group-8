@@ -355,8 +355,45 @@ elif page == "ML & Statistical Models":
             use_container_width=True,
         )
 
+    # ROC Curve, Youden's Index & Gain/Lift Charts (Session 5)
+    c_roc, c_y, c_gl = st.columns(3)
+    with c_roc:
+        if youden_df is not None and "FPR" in youden_df.columns and "Sensitivity_TPR" in youden_df.columns:
+            st.subheader("ROC Curve (Logistic Regression)")
+            roc_plot = youden_df.sort_values(["FPR", "Sensitivity_TPR"]).copy()
+            auc_val = 0.776
+            if ml_metrics is not None and "ROC_AUC" in ml_metrics.columns:
+                lr_row = ml_metrics[ml_metrics["Model"].str.contains("Logistic", case=False, na=False)]
+                if not lr_row.empty:
+                    auc_val = float(lr_row["ROC_AUC"].iloc[0])
+            fig_roc = go.Figure()
+            fig_roc.add_trace(
+                go.Scatter(
+                    x=roc_plot["FPR"],
+                    y=roc_plot["Sensitivity_TPR"],
+                    mode="lines+markers",
+                    name=f"LR ROC (AUC = {auc_val:.3f})",
+                    line=dict(color="#1f77b4", width=2.5),
+                )
+            )
+            fig_roc.add_trace(
+                go.Scatter(
+                    x=[0, 1],
+                    y=[0, 1],
+                    mode="lines",
+                    name="Random Baseline",
+                    line=dict(color="gray", dash="dash"),
+                )
+            )
+            fig_roc.update_layout(
+                height=340,
+                xaxis_title="False Positive Rate (1 - Specificity)",
+                yaxis_title="True Positive Rate (Sensitivity)",
+                title=f"ROC Curve (AUC = {auc_val:.3f})",
+                legend=dict(orientation="h", yanchor="bottom", y=-0.35, xanchor="center", x=0.5),
+            )
+            st.plotly_chart(fig_roc, use_container_width=True)
     # Youden's Index & Gain/Lift Charts (Session 5)
-    c_y, c_gl = st.columns(2)
     with c_y:
         if youden_df is not None:
             st.subheader("Youden's Index (Optimal Cut-off)")
