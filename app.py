@@ -4,6 +4,7 @@ import numpy as np
 import streamlit as st
 import plotly.express as px
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 
 # ---------------------------------------------------------
 # Page Config
@@ -85,6 +86,60 @@ def compute_efficient_frontier(ret_matrix, n_portfolios=4000, risk_free_rate=0.0
     ef_df = pd.DataFrame(results, columns=["Return", "Volatility", "Sharpe"])
     weights_df = pd.DataFrame(weights_list, columns=ret_matrix.columns)
     return ef_df, weights_df, ef_df["Sharpe"].idxmax(), ef_df["Volatility"].idxmin()
+
+
+BANK_TICKERS = {
+    "DCB bank": "DCBBANK.NS",
+    "DCB Bank": "DCBBANK.NS",
+    "Dhanlaxmi Bank Limited": "DHANBANK.NS",
+    "Federal Bank": "FEDERALBNK.NS",
+    "Karnataka Bank": "KTKBANK.NS",
+    "Punjab National Bank": "PNB.NS",
+    "Punjab and Sindh Bank": "PSB.NS",
+}
+
+@st.cache_data(ttl=3600)
+def fetch_live_bank_signals(ticker, period="1y", vol_mult=0.8, use_filters=True):
+    """Fetch daily OHLCV via yfinance and compute 26 MA, MACD (12,26,9), RSI (14), Volume (20 MA) signals."""
+    try:
+        import yfinance as yf
+        raw = yf.download(ticker, period=period, interval="1d", auto_adjust=True, progress=False)
+        if raw is None or raw.empty:
+            return None
+        if isinstance(raw.columns, pd.MultiIndex):
+            raw.columns = raw.columns.get_level_values(0)
+        d = raw.dropna().copy()
+        d["MA_26"] = d["Close"].rolling(window=26).mean()
+        ema_12 = d["Close"].ewm(span=12, adjust=False).mean()
+        ema_26 = d["Close"].ewm(span=26, adjust=False).mean()
+        d["MACD"] = ema_12 - ema_26
+        d["MACD_Signal"] = d["MACD"].ewm(span=9, adjust=False).mean()
+        d["MACD_Hist"] = d["MACD"] - d["MACD_Signal"]
+
+        delta = d["Close"].diff()
+        gain = delta.clip(lower=0)
+        loss = -delta.clip(upper=0)
+        avg_gain = gain.ewm(com=13, min_periods=14).mean()
+        avg_loss = loss.ewm(com=13, min_periods=14).mean()
+        rs = avg_gain / avg_loss.replace(0, np.nan)
+        d["RSI"] = 100 - (100 / (1 + rs))
+        d["Vol_MA_20"] = d["Volume"].rolling(window=20).mean()
+
+        down_up = (d["Close"].shift(1) <= d["MA_26"].shift(1)) & (d["Close"] > d["MA_26"])
+        up_down = (d["Close"].shift(1) >= d["MA_26"].shift(1)) & (d["Close"] < d["MA_26"])
+
+        d["Signal"] = 0
+        if use_filters:
+            bull = (d["MACD"] > d["MACD_Signal"]) & (d["RSI"] < 70) & (d["Volume"] > d["Vol_MA_20"] * vol_mult)
+            bear = (d["MACD"] < d["MACD_Signal"]) & (d["RSI"] > 30) & (d["Volume"] > d["Vol_MA_20"] * vol_mult)
+            d.loc[down_up & bull, "Signal"] = 1
+            d.loc[up_down & bear, "Signal"] = -1
+        else:
+            d.loc[down_up, "Signal"] = 1
+            d.loc[up_down, "Signal"] = -1
+        return d
+    except Exception:
+        return None
 
 df = load_raw_data()
 bank_scores = load_csv("bank_scores.csv")
@@ -594,6 +649,84 @@ elif page == "Algo Trading & Capital Sim":
             st.plotly_chart(px.imshow(piv_ret.round(1), text_auto=True, color_continuous_scale="RdYlGn", title="Cumulative Return (%) Heatmap", aspect="auto").update_layout(height=380), use_container_width=True)
         with h2:
             st.plotly_chart(px.imshow(piv_shr.round(2), text_auto=True, color_continuous_scale="RdYlGn", title="Sharpe Ratio Heatmap", aspect="auto").update_layout(height=380), use_container_width=True)
+
+
+    # --- Live 4-Panel Technical Indicator Strategy (26 MA + MACD + RSI + Volume) ---
+    st.markdown("---")
+    st.subheader("Live 4-Panel Algo Strategy: 26 MA + MACD + RSI + Volume")
+    st.caption("Modeled directly on Session 17–18 (`9 Algorithmic Trading.pdf` & `Algo_Trading_AAP.ipynb`).")
+
+    lc1, lc2, lc3, lc4 = st.columns([2, 1, 1, 1])
+    with lc1:
+        live_bank_name = st.selectbox(
+            "Select Bank for Live Signals",
+            options=["DCB Bank", "Dhanlaxmi Bank Limited", "Federal Bank", "Karnataka Bank", "Punjab National Bank", "Punjab and Sindh Bank"],
+            index=2,
+            key="live_algo_bank",
+        )
+    with lc2:
+        live_period = st.selectbox("Lookback Period", ["6mo", "1y", "2y", "5y"], index=1, key="live_algo_period")
+    with lc3:
+        vol_mult = st.slider("Vol Filter (×20d MA)", 0.0, 1.5, 0.8, 0.1, key="live_vol_mult")
+    with lc4:
+        use_filters = st.checkbox("Apply MACD+RSI+Vol Filters", value=True, key="live_use_filters")
+
+    ticker = BANK_TICKERS.get(live_bank_name, "FEDERALBNK.NS")
+    sig_df = fetch_live_bank_signals(ticker, period=live_period, vol_mult=vol_mult, use_filters=use_filters)
+
+    if sig_df is not None and not sig_df.empty:
+        fig4 = make_subplots(
+            rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.04,
+            row_heights=[0.46, 0.18, 0.18, 0.18],
+            subplot_titles=(
+                f"{live_bank_name} ({ticker}) — Close Price & 26-Day MA",
+                "MACD (12, 26) & Signal (9)",
+                "RSI (14) — Overbought (70) / Oversold (30)",
+                "Volume & 20-Day Volume MA",
+            ),
+        )
+        # Panel 1: Price, 26 MA, Buy/Sell triangles
+        fig4.add_trace(go.Scatter(x=sig_df.index, y=sig_df["Close"], name="Close Price", line=dict(color="#1f77b4", width=1.6)), row=1, col=1)
+        fig4.add_trace(go.Scatter(x=sig_df.index, y=sig_df["MA_26"], name="26-Day MA", line=dict(color="#ff7f0e", width=1.5, dash="dash")), row=1, col=1)
+        buys = sig_df[sig_df["Signal"] == 1]
+        sells = sig_df[sig_df["Signal"] == -1]
+        if not buys.empty:
+            fig4.add_trace(go.Scatter(
+                x=buys.index, y=buys["Close"] * 0.98, mode="markers", name="Buy (Down-Up Crossover)",
+                marker=dict(symbol="triangle-up", color="green", size=12)
+            ), row=1, col=1)
+        if not sells.empty:
+            fig4.add_trace(go.Scatter(
+                x=sells.index, y=sells["Close"] * 1.02, mode="markers", name="Sell (Up-Down Crossover)",
+                marker=dict(symbol="triangle-down", color="red", size=12)
+            ), row=1, col=1)
+
+        # Panel 2: MACD
+        fig4.add_trace(go.Scatter(x=sig_df.index, y=sig_df["MACD"], name="MACD (12,26)", line=dict(color="blue", width=1.2)), row=2, col=1)
+        fig4.add_trace(go.Scatter(x=sig_df.index, y=sig_df["MACD_Signal"], name="Signal (9)", line=dict(color="orange", width=1.2)), row=2, col=1)
+        fig4.add_trace(go.Bar(x=sig_df.index, y=sig_df["MACD_Hist"], name="Histogram", marker_color="gray", opacity=0.4), row=2, col=1)
+
+        # Panel 3: RSI
+        fig4.add_trace(go.Scatter(x=sig_df.index, y=sig_df["RSI"], name="RSI (14)", line=dict(color="purple", width=1.2)), row=3, col=1)
+        fig4.add_hline(y=70, line_dash="dash", line_color="red", row=3, col=1)
+        fig4.add_hline(y=30, line_dash="dash", line_color="green", row=3, col=1)
+
+        # Panel 4: Volume
+        fig4.add_trace(go.Bar(x=sig_df.index, y=sig_df["Volume"], name="Daily Volume", marker_color="teal", opacity=0.45), row=4, col=1)
+        fig4.add_trace(go.Scatter(x=sig_df.index, y=sig_df["Vol_MA_20"], name="20-Day Vol MA", line=dict(color="darkred", width=1.2)), row=4, col=1)
+
+        fig4.update_layout(height=850, hovermode="x unified", legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1))
+        st.plotly_chart(fig4, use_container_width=True)
+
+        st.markdown(f"**Triggered Signals Summary — {live_bank_name} ({ticker})**")
+        trig = sig_df[sig_df["Signal"] != 0][["Close", "MA_26", "MACD", "RSI", "Volume", "Signal"]].copy()
+        if not trig.empty:
+            trig["Action"] = np.where(trig["Signal"] == 1, "BUY (Down-Up)", "SELL (Up-Down)")
+            st.dataframe(trig.style.format({"Close": "₹{:.2f}", "MA_26": "₹{:.2f}", "MACD": "{:+.3f}", "RSI": "{:.1f}", "Volume": "{:,.0f}"}), use_container_width=True)
+        else:
+            st.info("No multi-factor crossover signals triggered in this period. Try unchecking **Apply MACD+RSI+Vol Filters** or increasing the lookback period.")
+    else:
+        st.warning(f"Could not fetch live Yahoo Finance data for `{ticker}` right now. Please try again later or run `notebooks/Bank_Algo_Trading_26MA_MACD_RSI.ipynb` in Google Colab.")
 
 # ---------------------------------------------------------
 # Page 7: Recommendations & Limitations
